@@ -182,6 +182,7 @@ table.th{border-collapse:collapse;width:100%;margin-bottom:12px}.th th,.th td{bo
 <dialog id="setD"><h2>설정</h2>
  <label>MIDI 입력 <select id="sIn"><option value="">연결된 건반 모두</option></select></label>
  <label>내가 치는 소리를 앱에서 내기 <input type="checkbox" id="sSound"></label>
+ <label><span>피아노 소리<br><small class="mute">녹음: Salamander Grand Piano, Alexander Holm (<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener">CC BY 3.0</a>)</small></span><span id="sSnd" style="text-align:right"></span></label>
  <label>앱 음량 <input type="range" id="sVol" min="0" max="100"></label>
  <label><span>메트로놈 크기<br><small class="mute">스윙 드럼 소리도 함께 바뀌어요</small></span><input type="range" id="sMet" min="0" max="100"></label>
  <label>음이름 <select id="sName"><option value="do">도레미</option><option value="c">C D E</option><option value="no">숨기기</option></select></label>
@@ -478,7 +479,34 @@ function audio(){if(!ctx){try{if(navigator.audioSession)navigator.audioSession.t
   noise=ctx.createBuffer(1,ctx.sampleRate*.04,ctx.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length)}
  if(ctx.state!='running')ctx.resume().catch(()=>{});return ctx}
 const setVol=()=>{if(master)master.gain.value=(S.set.vol/100)**2*1.1};
-function voice(m,vel,when){const f=440*2**((m-69)/12),v=vel/127,g=ctx.createGain(),lp=ctx.createBiquadFilter(),t=when||ctx.currentTime;
+/* 실제 그랜드 피아노 녹음(Salamander Grand Piano, Alexander Holm, CC BY 3.0). 여린 소리와 센 소리 두 벌, 3반음 간격.
+   다 읽기 전이나 읽지 못했을 때만 아래 synth 소리를 쓴다 */
+const PACKS=['piano-soft-1.bin','piano-loud-1.bin'],smp=[new Map(),new Map()];let smpN=0,smpErr=false,smpBusy=false;
+async function packBytes(u){let k;try{k=await caches.open('charles-piano-1');const c=await k.match(u);if(c)return await c.arrayBuffer()}catch{}
+ const r=await fetch(u);if(!r.ok)throw Error(u+' '+r.status);const b=await r.arrayBuffer();try{await k?.put(u,new Response(b.slice(0)))}catch{}return b}
+async function loadPiano(){if(smpBusy||smpN==60)return;smpBusy=true;smpErr=false;
+ try{const OC=window.OfflineAudioContext||window.webkitOfflineAudioContext,dc=new OC(2,1,44100);
+  const packs=await Promise.all(PACKS.map(async u=>{const b=await packBytes(u),h=new DataView(b).getUint32(0,true);let o=4+h;
+   return JSON.parse(new TextDecoder().decode(new Uint8Array(b,4,h))).map(([m,n])=>{const q={m,b:b.slice(o,o+n)};o+=n;return q})}));
+  /* 자주 쓰는 가운데 음부터 푼다 */
+  const jobs=packs.flatMap((a,l)=>a.map(q=>({...q,l}))).sort((a,b)=>Math.abs(a.m-60)-Math.abs(b.m-60));
+  for(const q of jobs){if(smp[q.l].has(q.m))continue;const buf=await new Promise((ok,no)=>{const p=dc.decodeAudioData(q.b,ok,no);p?.catch?.(no)});
+   /* 기기마다 mp3 앞에 붙는 빈 시간이 달라서, 소리가 시작하는 곳을 직접 찾아 거기부터 낸다 */
+   const d=buf.getChannelData(0),e=buf.getChannelData(buf.numberOfChannels-1),N=Math.min(d.length,13230);let pk=0,i=0;for(let j=0;j<N;j++)pk=Math.max(pk,Math.abs(d[j]),Math.abs(e[j]));
+   while(i<N&&Math.abs(d[i])<pk*.03&&Math.abs(e[i])<pk*.03)i++;
+   smp[q.l].set(q.m,{buf,at:Math.max(0,i/buf.sampleRate-.002)});smpN++}
+ }catch(e){smpErr=true;console.warn('piano',e)}smpBusy=false;sndState()}
+const sndState=()=>{$('sSnd').textContent=smpN==60?'그랜드 피아노':smpErr?'전자음 (피아노 소리를 받지 못했어요. 인터넷 연결 뒤 앱을 다시 열어 주세요)':'피아노 소리를 받는 중…'};
+addEventListener('online',()=>loadPiano());
+function voice(m,vel,when){const l=vel<76?0:1,near=21+3*Math.round((m-21)/3),s=smp[l].get(near)||smp[1-l].get(near);if(!s)return synth(m,vel,when);
+ const t=Math.max(when||0,ctx.currentTime),v=vel/127,n=ctx.createBufferSource(),g=ctx.createGain(),lp=ctx.createBiquadFilter();
+ n.buffer=s.buf;n.playbackRate.value=2**((m-near)/12);g.gain.value=2.3*(.1+.9*v**1.6);
+ /* 같은 녹음 안에서도 여리게 치면 부드럽고 세게 치면 밝게 */
+ lp.type='lowpass';lp.Q.value=-3;lp.frequency.value=Math.min(20000,l?5000*2**((vel-76)/20):2500*2**(vel/25));
+ n.connect(lp).connect(g).connect(master);n.start(t,s.at);n.onended=()=>g.disconnect();let off=1e9;
+ return{stop(at){const x=Math.max(at||0,ctx.currentTime);if(x>=off)return;off=x;
+  try{if(x<=t&&t>ctx.currentTime){n.stop(0);return}g.gain.cancelScheduledValues(x);g.gain.setTargetAtTime(0,x,m>=90?.3:.08);n.stop(x+(m>=90?2:.7))}catch{}}}}
+function synth(m,vel,when){const f=440*2**((m-69)/12),v=vel/127,g=ctx.createGain(),lp=ctx.createBiquadFilter(),t=when||ctx.currentTime;
  lp.type='lowpass';lp.Q.value=.3;const top=Math.min(15000,f*(3+v*9)+400);lp.frequency.setValueAtTime(top,t);lp.frequency.exponentialRampToValueAtTime(Math.max(300,f*1.6),t+2.2);
  const pk=.05+.3*v**1.5,dec=Math.max(.7,7*2**(-(m-36)/17));g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(pk,t+.004);g.gain.exponentialRampToValueAtTime(pk*.45,t+.004+dec*.12);g.gain.exponentialRampToValueAtTime(.0002,t+dec*1.6);
  const os=[-1.6,1.6].map(c=>{const o=ctx.createOscillator();o.setPeriodicWave(wave);o.frequency.value=f;o.detune.value=c;o.connect(lp);o.start(t);o.stop(t+dec*1.6+.05);return o});
@@ -770,7 +798,7 @@ const appURL='midiweb://open-url?url='+encodeURIComponent(location.origin+locati
 const needApp=()=>{const n=!navigator.requestMIDIAccess&&navigator.maxTouchPoints>1&&/Mac|iPad|iPhone/.test(navigator.userAgent)&&location.protocol=='https:';$('openApp').hidden=!n;return n};needApp();addEventListener('load',()=>{needApp();setTimeout(needApp,1500)});$('openSet').onclick=()=>{const s=S.set;$('sSound').checked=s.sound;$('sVol').value=s.vol;$('sMet').value=s.met;$('sName').value=s.name;$('sFing').checked=s.fing;$('sLat').value=s.lat;$('sLatO').textContent=s.lat+'ms';$('sGoal').value=s.goal;$('reset').textContent='연습 기록 지우기';$('setD').showModal()};
 $('setD').oninput=()=>{Object.assign(S.set,{sound:$('sSound').checked,vol:+$('sVol').value,met:+$('sMet').value,name:$('sName').value,fing:$('sFing').checked,lat:+$('sLat').value,goal:+$('sGoal').value,input:$('sIn').value});$('sLatO').textContent=S.set.lat+'ms';setVol();bind();save()};
 $('setClose').onclick=()=>{$('setD').close();home()};$('reset').onclick=e=>{if(e.target.textContent!='정말 지울까요?'){e.target.textContent='정말 지울까요?';return}S.stars={};S.best={};S.notes={};S.days={};save();$('setD').close();home()};
-addEventListener('pagehide',save);home();requestAnimationFrame(frame);
-window.__t={convert,convL,degOf,midiOf,QV,CDEF,hanonL,show,setH:(a,b)=>{hLen=a;hRh=b},G,Q,S,LESSONS,noteOn,noteOff,chord,parse,openLesson,start};
+addEventListener('pagehide',save);sndState();loadPiano();home();requestAnimationFrame(frame);
+window.__t={convert,convL,degOf,midiOf,QV,CDEF,hanonL,show,setH:(a,b)=>{hLen=a;hRh=b},G,Q,S,LESSONS,noteOn,noteOff,voice,synth,audio,smp,chord,parse,openLesson,start};
 }
 </script></body></html>

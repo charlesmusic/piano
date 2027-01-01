@@ -183,6 +183,7 @@ table.th{border-collapse:collapse;width:100%;margin-bottom:12px}.th th,.th td{bo
  <label>MIDI 입력 <select id="sIn"><option value="">연결된 건반 모두</option></select></label>
  <label>내가 치는 소리를 앱에서 내기 <input type="checkbox" id="sSound"></label>
  <label>앱 음량 <input type="range" id="sVol" min="0" max="100"></label>
+ <label><span>메트로놈 크기<br><small class="mute">스윙 드럼 소리도 함께 바뀌어요</small></span><input type="range" id="sMet" min="0" max="100"></label>
  <label>음이름 <select id="sName"><option value="do">도레미</option><option value="c">C D E</option><option value="no">숨기기</option></select></label>
  <label>손가락 번호 보이기 <input type="checkbox" id="sFing"></label>
  <label><span>박자 판정 보정 <output id="sLatO"></output><br><small class="mute">맞게 쳤는데 늘 ‘늦어요’가 나오면 값을 올리세요</small></span><input type="range" id="sLat" min="-100" max="150" step="5"></label>
@@ -459,7 +460,7 @@ const HTIP={d:['손가락을 높이 들었다가 또렷하게 내리되, 손목�
 let hLen='short',hRh='even';
 
 /* ══════ 저장 ══════ */
-const KEY='charles-piano-v1',DEF={stars:{},best:{},notes:{},days:{},set:{sound:true,vol:75,name:'do',fing:true,lat:0,goal:10,input:''}};
+const KEY='charles-piano-v1',DEF={stars:{},best:{},notes:{},days:{},set:{sound:true,vol:75,met:75,name:'do',fing:true,lat:0,goal:10,input:''}};
 let S=structuredClone(DEF);try{const o=JSON.parse(localStorage.getItem(KEY));if(o)S={...S,...o,set:{...DEF.set,...o.set}}}catch{}
 if(S.stars.c4){S.stars.h1=Math.max(S.stars.h1||0,S.stars.c4);delete S.stars.c4}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch{}};
@@ -486,10 +487,14 @@ function voice(m,vel,when){const f=440*2**((m-69)/12),v=vel/127,g=ctx.createGain
 let autos=[];
 function playAuto(m,vel,when,dur){if(!ctx||ctx.state!='running')return;const v=voice(m,vel,when);v.stop((when||ctx.currentTime)+dur);autos.push(v);if(autos.length>80)autos.splice(0,40)}
 const hushAuto=()=>{autos.forEach(v=>v.stop(0));autos=[]};
-function click(when,acc){if(!ctx)return;const o=ctx.createOscillator(),g=ctx.createGain();o.frequency.value=acc?1750:1200;g.gain.setValueAtTime(.22*(S.set.vol/75),when);g.gain.exponentialRampToValueAtTime(.0005,when+.05);o.connect(g).connect(ctx.destination);o.start(when);o.stop(when+.06)}
+/* 메트로놈 크기는 피아노 소리 크기와 따로 정한다. 75일 때 1 */
+const metVol=()=>(S.set.met/75)**2;
+function click(when,acc){if(!ctx)return;const v=metVol();if(!v)return;const g=ctx.createGain(),pk=Math.min(1,(acc?.8:.6)*v),f=acc?1750:1200;
+ g.gain.setValueAtTime(.0001,when);g.gain.exponentialRampToValueAtTime(pk,when+.001);g.gain.setValueAtTime(pk,when+.025);g.gain.exponentialRampToValueAtTime(.0005,when+.09);g.connect(ctx.destination);
+ for(const [k,a] of [[1,.7],[2,.3]]){const o=ctx.createOscillator(),h=ctx.createGain();o.frequency.value=f*k;h.gain.value=a;o.connect(h).connect(g);o.start(when);o.stop(when+.1)}}
 
-let hiss;function cym(when,v,dur,f){if(!ctx)return;if(!hiss){hiss=ctx.createBuffer(1,ctx.sampleRate*.5,ctx.sampleRate);const d=hiss.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
- const n=ctx.createBufferSource(),h=ctx.createBiquadFilter(),g=ctx.createGain();n.buffer=hiss;h.type='highpass';h.frequency.value=f;g.gain.setValueAtTime(v*(S.set.vol/75),when);g.gain.exponentialRampToValueAtTime(.0004,when+dur);n.connect(h).connect(g).connect(ctx.destination);n.start(when);n.stop(when+dur)}
+let hiss;function cym(when,v,dur,f){if(!ctx||!S.set.met)return;if(!hiss){hiss=ctx.createBuffer(1,ctx.sampleRate*.5,ctx.sampleRate);const d=hiss.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1}
+ const n=ctx.createBufferSource(),h=ctx.createBiquadFilter(),g=ctx.createGain();n.buffer=hiss;h.type='highpass';h.frequency.value=f;g.gain.setValueAtTime(Math.min(1,v*2.4*metVol()),when);g.gain.exponentialRampToValueAtTime(.0004,when+dur);n.connect(h).connect(g).connect(ctx.destination);n.start(when);n.stop(when+dur)}
 function swingBeat(t,b,sec){const q=((b%4)+4)%4;cym(t,.11,.28,7000);if(q%2){cym(t,.2,.06,5000);cym(t+sec*2/3,.075,.2,7000)}}
 /* ══════ 입력 ══════ */
 const held=new Map();let screen='home',lastTouch=0,countSec=0;const handlers={};
@@ -762,8 +767,8 @@ $('install').onclick=async()=>{if(!inst)return;const e=inst;inst=null;$('install
 if(location.protocol=='https:'&&navigator.serviceWorker)navigator.serviceWorker.register('sw.js').catch(()=>{});
 /* 아이패드·아이폰 사파리: MIDI가 되는 앱으로 넘기기 */
 const appURL='midiweb://open-url?url='+encodeURIComponent(location.origin+location.pathname)+'&fullscreen=1';$('openApp').href=appURL;
-const needApp=()=>{const n=!navigator.requestMIDIAccess&&navigator.maxTouchPoints>1&&/Mac|iPad|iPhone/.test(navigator.userAgent)&&location.protocol=='https:';$('openApp').hidden=!n;return n};needApp();addEventListener('load',()=>{needApp();setTimeout(needApp,1500)});$('openSet').onclick=()=>{const s=S.set;$('sSound').checked=s.sound;$('sVol').value=s.vol;$('sName').value=s.name;$('sFing').checked=s.fing;$('sLat').value=s.lat;$('sLatO').textContent=s.lat+'ms';$('sGoal').value=s.goal;$('reset').textContent='연습 기록 지우기';$('setD').showModal()};
-$('setD').oninput=()=>{Object.assign(S.set,{sound:$('sSound').checked,vol:+$('sVol').value,name:$('sName').value,fing:$('sFing').checked,lat:+$('sLat').value,goal:+$('sGoal').value,input:$('sIn').value});$('sLatO').textContent=S.set.lat+'ms';setVol();bind();save()};
+const needApp=()=>{const n=!navigator.requestMIDIAccess&&navigator.maxTouchPoints>1&&/Mac|iPad|iPhone/.test(navigator.userAgent)&&location.protocol=='https:';$('openApp').hidden=!n;return n};needApp();addEventListener('load',()=>{needApp();setTimeout(needApp,1500)});$('openSet').onclick=()=>{const s=S.set;$('sSound').checked=s.sound;$('sVol').value=s.vol;$('sMet').value=s.met;$('sName').value=s.name;$('sFing').checked=s.fing;$('sLat').value=s.lat;$('sLatO').textContent=s.lat+'ms';$('sGoal').value=s.goal;$('reset').textContent='연습 기록 지우기';$('setD').showModal()};
+$('setD').oninput=()=>{Object.assign(S.set,{sound:$('sSound').checked,vol:+$('sVol').value,met:+$('sMet').value,name:$('sName').value,fing:$('sFing').checked,lat:+$('sLat').value,goal:+$('sGoal').value,input:$('sIn').value});$('sLatO').textContent=S.set.lat+'ms';setVol();bind();save()};
 $('setClose').onclick=()=>{$('setD').close();home()};$('reset').onclick=e=>{if(e.target.textContent!='정말 지울까요?'){e.target.textContent='정말 지울까요?';return}S.stars={};S.best={};S.notes={};S.days={};save();$('setD').close();home()};
 addEventListener('pagehide',save);home();requestAnimationFrame(frame);
 window.__t={convert,convL,degOf,midiOf,QV,CDEF,hanonL,show,setH:(a,b)=>{hLen=a;hRh=b},G,Q,S,LESSONS,noteOn,noteOff,chord,parse,openLesson,start};

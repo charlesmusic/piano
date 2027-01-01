@@ -478,11 +478,20 @@ const word=m=>(S.set.name=='c'?NC:NK)[m%12];
 
 /* ══════ 소리 ══════ */
 let ctx,master,wave,noise;const voices=new Map();let pedal=false;const sustained=new Set();
-function audio(){if(!ctx){try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+/* 아이패드는 다른 앱에 다녀오거나 건반·이어폰을 뽑으면 소리 장치가 켜진 척하며 멈출 때가 있다.
+   그런 일이 있었으면(sick) 다음에 화면을 누를 때 소리 장치를 새로 만든다 */
+let sick=false,clkT=-1,clkAt=0,resumeChk=0;const pend=new Map();
+function renew(){const old=ctx;ctx=null;orgIn=null;sick=false;clkT=-1;voices.clear();sustained.clear();autos=[];try{old.onstatechange=null;old.close().catch(()=>{})}catch{}}
+/* 소리 장치가 켜지기 전에 누른 첫 음은 켜지는 즉시 내 준다 */
+function flush(){if(ctx?.state!='running')return;const now=performance.now();for(const [m,[vel,at]] of pend){if(now-at>1500)continue;const v=voice(m,vel);if(held.has(m)){voices.get(m)?.stop();voices.set(m,v)}else v.stop(ctx.currentTime+.35)}pend.clear()}
+function audio(){const now=performance.now();
+ if(ctx&&G.state=='idle'){if(ctx.state=='running'&&now-clkAt>300){if(ctx.currentTime==clkT)sick=true;clkT=ctx.currentTime;clkAt=now}if(sick||ctx.state=='closed')renew()}
+ if(!ctx){try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}ctx=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
   const comp=ctx.createDynamicsCompressor();comp.threshold.value=-16;comp.ratio.value=4;master=ctx.createGain();master.connect(comp).connect(ctx.destination);setVol();
   const re=new Float32Array(12),im=new Float32Array([0,1,.52,.3,.2,.11,.09,.05,.04,.025,.02,.012]);wave=ctx.createPeriodicWave(re,im);
   noise=ctx.createBuffer(1,ctx.sampleRate*.04,ctx.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*(1-i/d.length)}
- if(ctx.state!='running')ctx.resume().catch(()=>{});return ctx}
+ if(!ctx.onstatechange)ctx.onstatechange=flush;
+ if(ctx.state!='running'){const c=ctx;c.resume().then(flush,()=>{});clearTimeout(resumeChk);resumeChk=setTimeout(()=>{if(c==ctx&&c.state!='running')sick=true},900)}return ctx}
 const setVol=()=>{if(master)master.gain.value=(S.set.vol/100)**2*1.1};
 /* 음색. 피아노·EP·스트링은 실제 녹음, 오르간은 진짜 오르간처럼 여러 높이의 사인파를 섞어 만든다.
    녹음은 고른 음색만 풀어 두고(메모리), 받은 파일은 기기에 저장한다. 다 받기 전이거나 못 받았을 때만 synth 소리를 쓴다.
@@ -565,7 +574,7 @@ function swingBeat(t,b,sec){const q=((b%4)+4)%4;cym(t,.11,.28,7000);if(q%2){cym(
 const held=new Map();let screen='home',lastTouch=0,countSec=0;const handlers={};
 function noteOn(m,vel=80,src='ui',ts=performance.now()){if(m<21||m>108||held.has(m))return;held.set(m,{vel,ts,src});
  if(performance.now()-lastTouch<10000)tick(performance.now()-lastTouch);else tick(1000);lastTouch=performance.now();
- if((src!='midi'||S.set.sound)&&ctx&&ctx.state=='running'){voices.get(m)?.stop();sustained.delete(m);voices.set(m,voice(m,vel))}
+ if(src!='midi'||S.set.sound){if(ctx?.state=='running'){voices.get(m)?.stop();sustained.delete(m);voices.set(m,voice(m,vel))}else pend.set(m,[vel,performance.now()])}
  handlers[screen]?.on?.(m,vel,src,ts);readout()}
 function noteOff(m){if(!held.delete(m))return;if(pedal)sustained.add(m);else{voices.get(m)?.stop();voices.delete(m)}handlers[screen]?.off?.(m);readout()}
 const allOff=()=>[...held.keys()].forEach(noteOff);
@@ -575,11 +584,11 @@ function onMidi(e){const [st,a,b]=e.data,cmd=st&240,ch=st&15;if(st>=240)return;
  if(cmd==144&&b>0){if(ch!=9){const now=performance.now(),ts=e.timeStamp;noteOn(a,b,'midi',ts>now-400&&ts<=now+5?ts:now)}}else if(cmd==128||cmd==144){if(ch!=9)noteOff(a)}
  else if(cmd==176&&a==64){pedal=b>=64;if(!pedal){sustained.forEach(m=>{if(!held.has(m)){voices.get(m)?.stop();voices.delete(m)}});sustained.clear()}}
  else if(cmd==176&&(a==123||a==120))allOff()}
-const usable=i=>!/incontrol|daw|through/i.test(i.name||'');
-function bind(){if(!access)return;const every=[];access.inputs.forEach(i=>every.push(i));const ins=every.filter(i=>i.state!='disconnected');const good=ins.filter(usable);
+let midiN=0;const usable=i=>!/incontrol|daw|through/i.test(i.name||'');
+function bind(){if(!access)return;const every=[];const was=midiN;access.inputs.forEach(i=>every.push(i));const ins=every.filter(i=>i.state!='disconnected');const good=ins.filter(usable);
  for(const i of every)i.onmidimessage=null;
  const pick=good.some(i=>i.id==S.set.input)?good.filter(i=>i.id==S.set.input):good;pick.forEach(i=>i.onmidimessage=onMidi);
- $('midiState').classList.toggle('on',pick.length>0);$('midiState').lastElementChild.textContent=pick.length?[...new Set(pick.map(i=>i.name))].join(', ')+' 연결됨':'건반이 보이지 않아요. USB와 전원을 확인해 주세요';
+ midiN=ins.length;if(midiN<was)sick=true;$('midiState').classList.toggle('on',pick.length>0);$('midiState').lastElementChild.textContent=pick.length?[...new Set(pick.map(i=>i.name))].join(', ')+' 연결됨':'건반이 보이지 않아요. USB와 전원을 확인해 주세요';
  $('connect').hidden=pick.length>0;$('sIn').replaceChildren(new Option('연결된 건반 모두',''),...good.map(i=>new Option(i.name,i.id)));$('sIn').value=good.some(i=>i.id==S.set.input)?S.set.input:'';
  if(!pick.length)allOff()}
 async function connect(){audio();if(!navigator.requestMIDIAccess){box('이 브라우저는 MIDI를 지원하지 않아요',navigator.maxTouchPoints>1?'<p>아이패드의 사파리와 크롬은 MIDI를 막아 두었어요. 무료 앱 MIDIWeb Browser에서 열면 건반을 연결할 수 있습니다.</p><p>앱이 있으면 첫 화면의 <b>MIDIWeb 앱으로 열기</b>를 누르세요. 없으면 <a href="https://apps.apple.com/app/midiweb-browser/id6757226617">앱스토어에서 설치</a>해 주세요.</p>':'<p>크롬이나 엣지에서 이 페이지를 열어 주세요. 사파리에서는 화면 건반으로만 칠 수 있어요.</p>',[['확인']]);return}
@@ -592,7 +601,8 @@ addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey||document.query
  const m=CODE[e.code];if(m&&!e.repeat){audio();noteOn(m,80,'pc')}});
 addEventListener('keyup',e=>{if(e.code=='Space'&&screen=='play')e.preventDefault();const m=CODE[e.code];if(m&&held.get(m)?.src=='pc')noteOff(m)});
 addEventListener('blur',()=>{for(const [m,h] of [...held])if(h.src!='midi')noteOff(m)});
-for(const t of['pointerdown','pointerup','click'])addEventListener(t,()=>audio(),true);
+for(const t of['pointerdown','pointerup','touchend','click'])addEventListener(t,()=>audio(),true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)sick=true});
 
 /* ══════ 코드 이름 ══════ */
 const TPL=[['',[0,4,7]],['m',[0,3,7]],['7',[0,4,7,10]],['maj7',[0,4,7,11]],['m7',[0,3,7,10]],['sus4',[0,5,7]],['sus2',[0,2,7]],['dim',[0,3,6]],['aug',[0,4,8]],['6',[0,4,7,9]],['m7♭5',[0,3,6,10]],['dim7',[0,3,6,9]],['add9',[0,2,4,7]],['9',[0,2,4,7,10]],['m9',[0,2,3,7,10]],['maj9',[0,2,4,7,11]],['5',[0,7]],['7♭9',[0,1,4,7,10]],['m6',[0,3,7,9]],['7sus4',[0,5,7,10]],['mMaj7',[0,3,7,11]],['6/9',[0,2,4,7,9]],['maj7♯11',[0,4,6,7,11]]];
@@ -828,7 +838,7 @@ $('deg').onchange=e=>e.target.blur();$('theory').onclick=()=>{if(G.state!='idle'
 $('connect').onclick=connect;
 /* 새 버전 알아채기. 앱을 고쳐 올릴 때마다 VER를 1씩 올린다.
    막 열어서 아직 아무것도 안 했으면 바로 새 버전으로 바꾸고, 쓰는 중이면 첫 화면에 단추만 띄운다 */
-const VER=4;let newVer=0,used=false,lastChk=-1e9;
+const VER=5;let newVer=0,used=false,lastChk=-1e9;
 for(const t of['pointerdown','keydown'])addEventListener(t,()=>used=true,true);
 async function openNew(){save();try{await fetch(location.pathname,{cache:'reload'})}catch{}location.replace(location.pathname+'?v='+newVer)}
 async function checkNew(){if(!/^http/.test(location.protocol)||performance.now()-lastChk<60000)return;lastChk=performance.now();

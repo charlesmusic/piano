@@ -27,6 +27,7 @@ canvas{display:block;width:100%;touch-action:none;-webkit-touch-callout:none;use
 
 <!-- ───────── 첫 화면 ───────── -->
 <main id="home">
+<div id="newV" role="status" hidden><span>새 버전이 나왔어요. 연습 기록은 그대로 남아요.</span><button id="newGo">새 버전 열기</button></div>
 <style>
 #board{background:linear-gradient(#352923,var(--wood) 45%);color:#f7efe6}
 #board .top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-block:14px}
@@ -40,6 +41,7 @@ canvas{display:block;width:100%;touch-action:none;-webkit-touch-callout:none;use
 .mid p{margin:14px 0 20px;max-width:34em;color:#e2d6cb}
 #read{text-align:right}#read b{display:block;font-size:clamp(40px,6vw,68px);line-height:1.1;min-height:1.1em}#read span{color:#c9bab0;font-size:15px}
 .felt{height:9px;background:var(--felt);box-shadow:inset 0 -3px 4px #0005}
+#newV{position:sticky;top:0;z-index:5;display:flex;justify-content:center;align-items:center;gap:8px 16px;flex-wrap:wrap;padding:8px 16px;background:var(--brass);color:#22180f;font-weight:700}#newV button{border-color:#22180f;background:#22180f;color:#fff}
 #tones{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding-bottom:18px;font-size:15px;color:#e2d6cb}#tones .seg{border-color:#7a6a60}#board #tones button[aria-pressed=true]{background:var(--brass);color:#22180f;font-weight:700}
 #homeKeys{height:clamp(120px,19vw,210px);background:#111}
 @media(max-width:700px){.mid{grid-template-columns:minmax(0,1fr)}#read{text-align:left}}
@@ -824,6 +826,17 @@ function cvShow(){const r=convert(cvRead()),o=$('cvOut');$('cvGo').disabled=!!r.
 $('conv').oninput=()=>{const o=cvRead();if(!convert(o).err){S.conv=o;save()}cvShow()};$('cvGo').onclick=()=>{S.conv=cvRead();steps=[];openLesson('x')};
 $('deg').onchange=e=>e.target.blur();$('theory').onclick=()=>{if(G.state!='idle')stop();theory()};
 $('connect').onclick=connect;
+/* 새 버전 알아채기. 앱을 고쳐 올릴 때마다 VER를 1씩 올린다.
+   막 열어서 아직 아무것도 안 했으면 바로 새 버전으로 바꾸고, 쓰는 중이면 첫 화면에 단추만 띄운다 */
+const VER=4;let newVer=0,used=false,lastChk=-1e9;
+for(const t of['pointerdown','keydown'])addEventListener(t,()=>used=true,true);
+async function openNew(){save();try{await fetch(location.pathname,{cache:'reload'})}catch{}location.replace(location.pathname+'?v='+newVer)}
+async function checkNew(){if(!/^http/.test(location.protocol)||performance.now()-lastChk<60000)return;lastChk=performance.now();
+ try{const r=await fetch(location.pathname,{cache:'no-store'});if(!r.ok)return;const v=+(/const VER=(\d+);/.exec(await r.text())?.[1]||0);if(v<=VER)return;newVer=v;
+  if(!used&&!lastTouch&&screen=='home'&&!document.querySelector('dialog[open]')&&!location.search.includes('v='+v))return openNew();
+  $('newV').hidden=false}catch{}}
+$('newGo').onclick=()=>{$('newGo').disabled=true;openNew()};
+checkNew();setInterval(checkNew,600000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkNew()});
 /* 앱 설치와 오프라인 */
 let inst=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();inst=e;$('install').hidden=false});addEventListener('appinstalled',()=>{$('install').hidden=true});
 $('install').onclick=async()=>{if(!inst)return;const e=inst;inst=null;$('install').hidden=true;await e.prompt()};
